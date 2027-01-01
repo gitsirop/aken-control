@@ -29,9 +29,9 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * First-stage AKEN Control shell.
- * It reads Android's public Bluetooth pairing/profile state only.
- * It does not claim to read earbud/case battery or control proprietary earbud features.
+ * AKEN Control companion app for the AKEN A060 Bluetooth headset.
+ * Battery is displayed only when Android supplies a valid system broadcast value.
+ * The single value is not represented as separate earbud/case percentages.
  */
 class MainActivity : Activity() {
 
@@ -54,7 +54,11 @@ class MainActivity : Activity() {
     private lateinit var deviceNameValue: TextView
     private lateinit var pairedValue: TextView
     private lateinit var refreshButton: Button
+    private lateinit var batteryValue: TextView
     private lateinit var batterySummary: TextView
+    private var targetDeviceAddress: String? = null
+    private var latestBatteryLevel: Int? = null
+    private var latestBatteryDeviceName: String = "A060"
     private lateinit var diagnosticsValue: TextView
     private val diagnosticLines = mutableListOf<String>()
     private var receiverRegistered = false
@@ -75,7 +79,12 @@ class MainActivity : Activity() {
                         "android.bluetooth.device.extra.BATTERY_LEVEL",
                         -1
                     )
-                    refreshBatteryReading(device, level)
+                    val isTargetDevice = device != null &&
+                        (targetDeviceAddress == null || device.address == targetDeviceAddress) &&
+                        (safeDeviceName(device).orEmpty().contains("A060", ignoreCase = true) ||
+                            device.address == targetDeviceAddress)
+                    if (isTargetDevice) refreshBatteryReading(device, level)
+                    else addDiagnostic("Событие заряда проигнорировано: устройство не A060.")
                 }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> addDiagnostic("Устройство подключено: $name")
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> addDiagnostic("Устройство отключено: $name")
@@ -225,20 +234,20 @@ class MainActivity : Activity() {
         addSpace(page, 25)
         page.addView(label("ЗАРЯД АККУМУЛЯТОРА"))
         addSpace(page, 11)
-        val batteryRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val batteryPanel = card().apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(20), dp(18), dp(20))
         }
-        batteryRow.addView(batteryCard("L", "Левый"), weightedParams())
-        batteryRow.addView(spaceView(9), LinearLayout.LayoutParams(dp(9), 1))
-        batteryRow.addView(batteryCard("R", "Правый"), weightedParams())
-        batteryRow.addView(spaceView(9), LinearLayout.LayoutParams(dp(9), 1))
-        batteryRow.addView(batteryCard("▱", "Кейс"), weightedParams())
-        page.addView(batteryRow)
+        batteryPanel.addView(label("ОБЩИЙ ПОКАЗАТЕЛЬ A060"))
+        addSpace(batteryPanel, 7)
+        batteryValue = title("—", 38f).apply { gravity = Gravity.CENTER }
+        batteryPanel.addView(batteryValue)
+        addSpace(batteryPanel, 5)
+        batteryPanel.addView(body("Заряд Bluetooth-устройства", textMuted).apply { gravity = Gravity.CENTER })
+        page.addView(batteryPanel)
         addSpace(page, 10)
-        batterySummary = body("Данные Android о заряде: проверяем…", textMuted)
+        batterySummary = body("Ожидаем системное событие изменения заряда.", textMuted)
         page.addView(batterySummary)
-        addSpace(page, 10)
-        page.addView(body("Показатели пока не считываются: сначала нужно выяснить, передают ли A060 заряд через доступный Bluetooth-интерфейс. Цифры не подставляются искусственно.", textMuted))
 
         addSpace(page, 24)
         page.addView(label("БЫСТРЫЕ ДЕЙСТВИЯ"))
@@ -291,32 +300,6 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
-    private fun batteryCard(symbol: String, caption: String): View {
-        val box = card().apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(15), dp(8), dp(15)) }
-        box.addView(TextView(this).apply {
-            text = symbol
-            textSize = 17f
-            setTextColor(accent)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        })
-        addSpace(box, 7)
-        box.addView(TextView(this).apply {
-            text = "—"
-            textSize = 24f
-            setTextColor(textMain)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            gravity = Gravity.CENTER
-        })
-        addSpace(box, 3)
-        box.addView(TextView(this).apply {
-            text = caption
-            textSize = 11f
-            setTextColor(textMuted)
-            gravity = Gravity.CENTER
-        })
-        return box
-    }
 
     private fun registerBluetoothReceiver() {
         if (receiverRegistered) return
@@ -348,32 +331,50 @@ class MainActivity : Activity() {
         device: BluetoothDevice? = null,
         reportedLevel: Int? = null
     ) {
-        if (!::batterySummary.isInitialized) return
+        if (!::batterySummary.isInitialized || !::batteryValue.isInitialized) return
 
         if (!hasBluetoothConnectPermission()) {
             batterySummary.text = "Нет разрешения на чтение Bluetooth-состояния."
             return
         }
 
+        if (device != null) {
+            targetDeviceAddress = device.address
+            safeDeviceName(device)?.let { latestBatteryDeviceName = it }
+        }
+
         if (reportedLevel == null) {
-            batterySummary.text =
-                "Ожидаем системное событие изменения заряда. " +
-                "Прямой запрос уровня заряда недоступен через публичный Android API."
+            renderBatteryValue()
             return
         }
 
-        val deviceName = device?.let { safeDeviceName(it) } ?: "Bluetooth-устройство"
         if (reportedLevel in 0..100) {
-            batterySummary.text =
-                "Android сообщил заряд $deviceName: $reportedLevel%. " +
-                "Это общий показатель Bluetooth-устройства: он не разделяет " +
-                "левый и правый наушники и не показывает кейс."
-            addDiagnostic("Получено событие заряда: $deviceName — $reportedLevel%.")
+            latestBatteryLevel = reportedLevel
+            if (device != null) {
+                latestBatteryDeviceName = safeDeviceName(device) ?: "A060"
+            }
+            renderBatteryValue()
+            addDiagnostic("Получено событие заряда: $latestBatteryDeviceName — $reportedLevel%.")
         } else {
             batterySummary.text =
-                "Получено событие заряда от $deviceName, " +
-                "но уровень неизвестен ($reportedLevel)."
-            addDiagnostic("Событие заряда от $deviceName: неизвестное значение ($reportedLevel).")
+                "Получено событие заряда, но Android передал неизвестное значение ($reportedLevel). " +
+                "Последнее достоверное значение сохранено."
+            addDiagnostic("Событие заряда от $latestBatteryDeviceName: неизвестное значение ($reportedLevel).")
+        }
+    }
+
+    private fun renderBatteryValue() {
+        val level = latestBatteryLevel
+        if (level == null) {
+            batteryValue.text = "—"
+            batterySummary.text =
+                "Ожидаем системное событие изменения заряда. " +
+                "Прямой запрос уровня заряда недоступен через публичный Android API."
+        } else {
+            batteryValue.text = "$level%"
+            batterySummary.text =
+                "Последнее значение от Android для $latestBatteryDeviceName. " +
+                "Это общий показатель Bluetooth-устройства, не отдельный заряд каждого наушника или кейса."
         }
     }
 
@@ -435,6 +436,7 @@ class MainActivity : Activity() {
             }
 
             val name = safeDeviceName(target) ?: "A060"
+            targetDeviceAddress = target.address
             deviceNameValue.text = name
             val a2dpConnected = isConnectedByProfile(a2dp, target)
             val headsetConnected = isConnectedByProfile(headset, target)
