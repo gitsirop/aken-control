@@ -1,56 +1,86 @@
 # AKEN Control — Android companion app
 
-Unofficial native Android companion app for AKEN A060 wireless earbuds. Written in Kotlin.
+Нативное Android-приложение на Kotlin для исследования возможностей AKEN A060.
 
-## v0.4.1 — Privacy-first media controls
+## v0.4.2 — Separate Play and Pause controls
 
-- Removed `NotificationListenerService` and all Notification Access requirements.
-- Media transport uses Android `AudioManager.dispatchMediaKeyEvent()` with a proper ACTION_DOWN/ACTION_UP pair.
-- Play/Pause, Previous and Next are sent as standard media keys to Android's current media-button consumer. The receiving player must support media-key events; Android does not guarantee every third-party player will react.
-- System music volume is controlled through `AudioManager`.
-- Added `MODIFY_AUDIO_SETTINGS` (normal permission; no runtime permission dialog) for media-volume controls.
-- Kept Bluetooth device discovery/status, overall battery broadcast display, Bluetooth diagnostics and read-only SPP/RFCOMM probe.
-- Kept the side drawer with repository/profile links and Player settings.
-- The working Previous option sends the standard Previous media key immediately.
-- The advanced “restart current track, then previous” option is shown as unavailable. Without reading another app's playback position or calling its private API, this behavior cannot be implemented reliably in a privacy-first app. A player may implement its own restart-on-previous behavior.
+- Replaced the combined Play/Pause toggle with two independent controls: Play and Pause.
+- Kept Previous, Next, and system media-volume controls.
+- Removed the previous-track behaviour settings because the setting could not reliably override the active player's own Previous handling.
+- Kept the settings screen as a placeholder for future options.
+- Removed the legacy media-access service and its manifest registration.
+- Kept Bluetooth device status, the overall battery value received from Android, the Bluetooth event log, and the read-only SPP/RFCOMM check.
 
-## Privacy and permissions
+## Audio control behaviour
 
-The app does **not** declare or use `NotificationListenerService`, Notification Access, `MediaSessionManager`, active media-session enumeration, microphone, contacts, storage, location, or Internet permissions.
+AKEN Control sends standard Android media key events through `AudioManager.dispatchMediaKeyEvent()`:
 
-Permissions used:
+- Play: `KEYCODE_MEDIA_PLAY`
+- Pause: `KEYCODE_MEDIA_PAUSE`
+- Previous: `KEYCODE_MEDIA_PREVIOUS`
+- Next: `KEYCODE_MEDIA_NEXT`
 
-- `BLUETOOTH_CONNECT` on Android 12+ to inspect the paired A060 device and Bluetooth profiles.
-- Legacy `BLUETOOTH` and `BLUETOOTH_ADMIN` on Android 11 and older.
-- `MODIFY_AUDIO_SETTINGS` to control the system media volume. This is a normal Android permission and does not display a runtime permission prompt.
+Each command is sent as an `ACTION_DOWN` / `ACTION_UP` pair. A player must support the corresponding media-key command to react to it. The app does not read the current track, playback position, or playback state, and it cannot guarantee that every third-party player will handle every command identically.
 
-Media-key dispatch sends only standard playback key events. It does not read track title, artist, notifications, playback position, or media-session metadata.
+The volume controls change the Android system music stream (`STREAM_MUSIC`), not a separate proprietary volume setting inside the earbuds.
 
-## Known limitations
+## Bluetooth features
 
-- Media-key commands are best-effort. The currently active player must register/handle media buttons. Some players or device firmwares may ignore app-dispatched media keys.
-- The app cannot guarantee exact “first press rewinds to the beginning, next press skips back” behavior without playback-position access. The corresponding advanced option is therefore unavailable.
-- The overall battery indicator displays only valid battery values broadcast by Android for the A060. Left/right earbuds and case are not independently reported.
-- SPP/RFCOMM check opens and closes the channel without sending data. The proprietary control protocol remains unknown.
-- ANC and Transparency are not confirmed for this hardware revision and remain unavailable in the UI.
+- Finds the paired AKEN A060 device.
+- Checks A2DP and HFP profile connection state.
+- Displays a single overall battery percentage only when Android reports a valid value for A060.
+- Logs Bluetooth connection and battery events.
+- Tests whether the standard SPP/RFCOMM channel can be opened, without sending data or commands.
+- Shows Normal, ANC, and Transparency information. ANC and Transparency remain unavailable until support and a device command are confirmed.
+
+## Permissions and privacy
+
+The app requests only the Bluetooth permissions needed to inspect the paired A060 device and `MODIFY_AUDIO_SETTINGS` to control the system media volume. It does not declare Internet, microphone, contacts, location, or storage permissions. No account or network connection is used by the app.
 
 ## Technical details
 
 - Native Android / Kotlin
-- `minSdk 26`, `compileSdk 35`, `targetSdk 35`
+- `minSdk 26`
+- `compileSdk 35`
+- `targetSdk 35`
 - JDK 17
 - Android Gradle Plugin 8.7.3
 - Kotlin Gradle Plugin 2.0.21
-- Gradle 8.9 via GitHub Actions
-- `versionCode 8`, `versionName 0.4.1`
+- Gradle 8.9 through GitHub Actions
+- `versionCode 9`, `versionName 0.4.2`
 
-## Build
+## Build APK with GitHub Actions
 
-GitHub Actions workflow: `.github/workflows/build-apk.yml`. Push to `main` or run `Build AKEN Control APK` manually. Download the APK from the completed workflow's Artifact.
+The workflow is in `.github/workflows/build-apk.yml`. A push to `main` starts a build automatically. It can also be started manually from Actions → Build AKEN Control APK → Run workflow. The APK is uploaded as an artifact when the build succeeds.
 
-## Repository
+## Version history
 
-https://github.com/gitsirop/aken-control
+### v0.4.2
+
+- Split Play and Pause into separate Android media-key commands.
+- Removed the legacy media-access service and obsolete player settings.
+- Preserved track navigation, system volume, Bluetooth battery reporting, and SPP diagnostics.
+
+### v0.4.1
+
+- Added the side drawer and initial audio controls.
+- Added Bluetooth battery and SPP diagnostics.
+
+### v0.3.1
+
+- Visually dimmed ANC and Transparency entries while support remains unconfirmed.
+
+### v0.3.0
+
+- Added Audio Modes information and a read-only SPP/RFCOMM availability check.
+
+### v0.2.2
+
+- Added the overall Bluetooth battery indicator and event log.
+
+### v0.1.1
+
+- First successful build of AKEN Control.
 
 ## Disclaimer
 
