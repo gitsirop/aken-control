@@ -269,7 +269,7 @@ class MainActivity : Activity() {
             text = "☰"
             textSize = 19f
             gravity = Gravity.CENTER
-            setTextColor(background)
+            setTextColor(this@MainActivity.background)
             setBackground(rounded(Color.WHITE, 0, dp(24).toFloat()))
             contentDescription = "Открыть боковое меню"
             isClickable = true
@@ -525,7 +525,7 @@ class MainActivity : Activity() {
         scroll.addView(page)
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(background)
+            setBackgroundColor(this@MainActivity.background)
         }
         rootContainer.addView(scroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -573,7 +573,7 @@ class MainActivity : Activity() {
             text = "×"
             textSize = 25f
             gravity = Gravity.CENTER
-            setTextColor(background)
+            setTextColor(this@MainActivity.background)
             setBackground(rounded(Color.WHITE, 0, dp(24).toFloat()))
             contentDescription = "Закрыть меню"
             setOnClickListener { closeDrawer() }
@@ -608,12 +608,12 @@ class MainActivity : Activity() {
 
     private fun buildSettingsScreen() {
         settingsScreen = FrameLayout(this).apply {
-            setBackgroundColor(background)
+            setBackgroundColor(this@MainActivity.background)
             visibility = View.GONE
             isClickable = true
         }
         val settingsScroll = ScrollView(this).apply {
-            setBackgroundColor(background)
+            setBackgroundColor(this@MainActivity.background)
             isFillViewport = true
         }
         val page = LinearLayout(this).apply {
