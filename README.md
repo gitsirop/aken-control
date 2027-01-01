@@ -50,3 +50,13 @@ Workflow находится в `.github/workflows/build-apk.yml`. После pus
 ## Disclaimer
 
 Unofficial community project. Not affiliated with or endorsed by AKEN.
+
+## v0.2.1 — Bluetooth battery diagnostics
+
+This version adds a diagnostic read of Android's public `BluetoothDevice.getBatteryLevel()` API (Android 9 / API 28 and newer) and listens for Bluetooth ACL connection events and the system battery-level-changed broadcast. The app displays the system-reported device battery value separately from the left/right earbud and charging-case indicators.
+
+Important limitations:
+- Android may return `-1` when the Bluetooth stack or headset does not expose a battery value to third-party apps.
+- A reported device battery value may be an aggregate value. It is not proof of separate left/right readings.
+- The charging-case battery is not expected to be available through the standard Bluetooth battery API.
+- The diagnostic log records only events broadcast to this app while it is running; it is not a low-level Bluetooth packet capture.
