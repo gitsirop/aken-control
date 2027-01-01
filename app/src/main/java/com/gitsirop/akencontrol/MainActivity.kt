@@ -189,7 +189,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val version = TextView(this).apply {
-            text = "VERSION  0.3.0"
+            text = "VERSION  0.3.1"
             setTextColor(accent)
             textSize = 10f
             letterSpacing = 0.10f
@@ -596,6 +596,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
+            // Unverified modes remain visible for context, but look disabled.
+            alpha = if (isAvailable) 1.0f else 0.42f
+            contentDescription = if (isAvailable) {
+                "$modeName — доступен"
+            } else {
+                "$modeName — недоступен: поддержка не подтверждена"
+            }
         }
         val copy = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -608,9 +615,15 @@ class MainActivity : Activity() {
             textSize = 9f
             letterSpacing = 0.04f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(if (isAvailable) this@MainActivity.background else warning)
+            setTextColor(if (isAvailable) this@MainActivity.background else textMuted)
             setPadding(dp(8), dp(6), dp(8), dp(6))
-            setBackground(rounded(if (isAvailable) accent else panelAlt, 0xFFFFFFFF.toInt(), dp(12).toFloat()))
+            setBackground(
+                rounded(
+                    if (isAvailable) accent else Color.rgb(42, 48, 47),
+                    0xFFFFFFFF.toInt(),
+                    dp(12).toFloat()
+                )
+            )
         }
         row.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
