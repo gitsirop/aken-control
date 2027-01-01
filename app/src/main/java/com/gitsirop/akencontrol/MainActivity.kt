@@ -42,7 +42,6 @@ import java.util.UUID
 /**
  * AKEN Control companion app for AKEN A060.
  * Media transport uses Android's public media-key dispatch API.
- * No Notification Listener or active-session access is used.
  * Volume controls the system music stream.
  */
 class MainActivity : Activity() {
@@ -94,11 +93,6 @@ class MainActivity : Activity() {
     private var settingsVisible = false
     private var touchStartX = 0f
     private var touchStartY = 0f
-    private var previousTrackMode: String = PREVIOUS_MODE_IMMEDIATE
-    private var previousImmediateRow: LinearLayout? = null
-    private var previousRestartRow: LinearLayout? = null
-    private var previousImmediateMark: TextView? = null
-    private var previousRestartMark: TextView? = null
     private val mediaKeyHandler = Handler(Looper.getMainLooper())
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
@@ -155,11 +149,6 @@ class MainActivity : Activity() {
         bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         adapter = bluetoothManager.adapter
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        previousTrackMode = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getString(PREF_PREVIOUS_TRACK_MODE, PREVIOUS_MODE_IMMEDIATE)
-            ?.takeIf { it == PREVIOUS_MODE_IMMEDIATE }
-            ?: PREVIOUS_MODE_IMMEDIATE
-
         buildInterface()
         registerBluetoothReceiver()
         addDiagnostic("Диагностика запущена. Android API ${Build.VERSION.SDK_INT}.")
@@ -255,7 +244,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val version = TextView(this).apply {
-            text = "0.4.1"
+            text = "0.4.2"
             setTextColor(textMuted)
             textSize = 10f
             letterSpacing = 0.08f
@@ -346,7 +335,7 @@ class MainActivity : Activity() {
         audioControlsCard.addView(title("Управление воспроизведением", 18f))
         addSpace(audioControlsCard, 6)
         audioControlsCard.addView(body(
-            "Команды отправляются стандартными медиакнопками Android. Приложение не читает уведомления и не получает название или позицию трека.",
+            "Отдельные команды Play и Pause, а также переключение треков отправляются системному медиаполучателю Android. Название и позиция композиции не отображаются.",
             textMuted
         ))
         addSpace(audioControlsCard, 14)
@@ -354,16 +343,18 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val previousButton = transportButton("|◀", "Предыдущий трек") {
+        transportRow.addView(transportButton("|◀", "Предыдущий трек") {
             dispatchPreviousTrack()
-        }
-        transportRow.addView(previousButton, weightedParams().apply { marginEnd = dp(6) })
-        transportRow.addView(transportButton("▶Ⅱ", "Воспроизведение / пауза") {
-            dispatchPlayPause()
-        }, weightedParams().apply { marginStart = dp(3); marginEnd = dp(3) })
+        }, weightedParams().apply { marginEnd = dp(4) })
+        transportRow.addView(transportButton("▶", "Воспроизвести") {
+            dispatchPlay()
+        }, weightedParams().apply { marginStart = dp(4); marginEnd = dp(4) })
+        transportRow.addView(transportButton("Ⅱ", "Пауза") {
+            dispatchPause()
+        }, weightedParams().apply { marginStart = dp(4); marginEnd = dp(4) })
         transportRow.addView(transportButton("▶|", "Следующий трек") {
             dispatchNextTrack()
-        }, weightedParams().apply { marginStart = dp(6) })
+        }, weightedParams().apply { marginStart = dp(4) })
         audioControlsCard.addView(transportRow)
         addSpace(audioControlsCard, 16)
         audioControlsCard.addView(divider())
@@ -400,7 +391,7 @@ class MainActivity : Activity() {
         audioControlsCard.addView(volumeRow)
         addSpace(audioControlsCard, 5)
         mediaStatusValue = body(
-            "Команды отправляются стандартными медиакнопками Android. Доступ к уведомлениям не требуется; название трека и состояние воспроизведения приложение не читает.",
+            "Play, Pause, Previous и Next передаются как отдельные системные медиакоманды. Реакция зависит от того, поддерживает ли их текущий плеер.",
             textMuted
         )
         audioControlsCard.addView(mediaStatusValue)
@@ -587,7 +578,7 @@ class MainActivity : Activity() {
             showSettingsScreen()
         })
         addSpace(drawerPanel, 8)
-        drawerPanel.addView(body("AKEN Control · 0.4.1", textMuted))
+        drawerPanel.addView(body("AKEN Control · 0.4.2", textMuted))
         rootContainer.addView(drawerPanel, FrameLayout.LayoutParams(
             drawerWidth,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -619,6 +610,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(textMain)
             setBackground(rounded(panelAlt, 0, dp(16).toFloat()))
+            contentDescription = "Назад"
             setOnClickListener { hideSettingsScreen() }
         }
         header.addView(back, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -626,36 +618,16 @@ class MainActivity : Activity() {
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(14) })
         page.addView(header)
         addSpace(page, 30)
-        page.addView(label("ПЛЕЕР"))
-        addSpace(page, 9)
-        val playerCard = card()
-        playerCard.addView(title("Предыдущий трек", 18f))
-        addSpace(playerCard, 6)
-        playerCard.addView(body(
-            "Выбери действие кнопки «Предыдущий трек». Команды отправляются как стандартные медиакнопки Android без чтения уведомлений или состояния чужого плеера.",
+        val infoCard = card()
+        infoCard.addView(label("AKEN CONTROL"))
+        addSpace(infoCard, 8)
+        infoCard.addView(title("Дополнительные настройки", 18f))
+        addSpace(infoCard, 6)
+        infoCard.addView(body(
+            "Пока дополнительных параметров нет. Управление воспроизведением и системной громкостью доступно на главном экране.",
             textMuted
         ))
-        addSpace(playerCard, 14)
-        previousImmediateRow = previousModeOption(
-            PREVIOUS_MODE_IMMEDIATE,
-            "Переключать сразу",
-            "Каждое нажатие отправляет системную команду Previous активному медиаплееру."
-        )
-        previousRestartRow = previousModeOption(
-            PREVIOUS_MODE_RESTART_THEN_PREVIOUS,
-            "Сначала к началу, затем назад",
-            "Пока недоступно: без чтения позиции воспроизведения приложение не может надёжно определить, когда перезапустить трек, а когда перейти к предыдущему.",
-            enabled = false
-        )
-        playerCard.addView(previousImmediateRow)
-        playerCard.addView(divider())
-        playerCard.addView(previousRestartRow)
-        page.addView(playerCard)
-        addSpace(page, 14)
-        page.addView(body(
-            "AKEN Control не запрашивает доступ к уведомлениям и не читает медиасессии других приложений. Поэтому доступно только отправление стандартной команды Previous; точный переход сначала к началу трека зависит от самого плеера.",
-            textMuted
-        ))
+        page.addView(infoCard)
         settingsScroll.addView(page)
         settingsScreen.addView(settingsScroll, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -665,69 +637,6 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ))
-        updatePreviousModeUi()
-    }
-
-    private fun previousModeOption(
-        mode: String,
-        heading: String,
-        detail: String,
-        enabled: Boolean = true
-    ): LinearLayout {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(13), dp(10), dp(13))
-            alpha = if (enabled) 1f else 0.42f
-            isClickable = enabled
-            isFocusable = enabled
-            if (enabled) setOnClickListener { setPreviousTrackMode(mode) }
-        }
-        val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        text.addView(title(heading, 15f))
-        addSpace(text, 4)
-        text.addView(body(detail, textMuted))
-        val mark = TextView(this).apply {
-            textSize = 23f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), 0, dp(4), 0)
-        }
-        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(mark, LinearLayout.LayoutParams(dp(36), dp(36)))
-        if (mode == PREVIOUS_MODE_IMMEDIATE) previousImmediateMark = mark else previousRestartMark = mark
-        return row
-    }
-
-    private fun updatePreviousModeUi() {
-        val immediateSelected = previousTrackMode == PREVIOUS_MODE_IMMEDIATE
-        previousImmediateRow?.setBackground(rounded(
-            if (immediateSelected) panelAlt else Color.TRANSPARENT,
-            0,
-            dp(14).toFloat()
-        ))
-        previousRestartRow?.apply {
-            alpha = 0.42f
-            setBackground(rounded(Color.TRANSPARENT, 0, dp(14).toFloat()))
-        }
-        previousImmediateMark?.apply {
-            text = if (immediateSelected) "●" else "○"
-            setTextColor(if (immediateSelected) accent else textMuted)
-        }
-        previousRestartMark?.apply {
-            text = "—"
-            setTextColor(textMuted)
-        }
-    }
-
-    private fun setPreviousTrackMode(mode: String) {
-        if (mode != PREVIOUS_MODE_IMMEDIATE) return
-        previousTrackMode = mode
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(PREF_PREVIOUS_TRACK_MODE, mode)
-            .apply()
-        updatePreviousModeUi()
-        addDiagnostic("Поведение «Предыдущий трек»: отправлять команду Previous сразу.")
-        Toast.makeText(this, "Настройка сохранена", Toast.LENGTH_SHORT).show()
     }
 
     private fun showSettingsScreen() {
@@ -736,7 +645,6 @@ class MainActivity : Activity() {
         settingsScreen.visibility = View.VISIBLE
         settingsScreen.alpha = 0f
         settingsScreen.animate().alpha(1f).setDuration(160).start()
-        updatePreviousModeUi()
     }
 
     private fun hideSettingsScreen() {
@@ -856,10 +764,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Sends a standard media key to Android's current media-button consumer.
-     * This does not inspect notifications or enumerate other apps' media sessions.
-     */
+    /** Sends a standard media key to Android's current media-button consumer. */
     private fun dispatchMediaKey(keyCode: Int, label: String, holdDurationMs: Long = 0L) {
         try {
             val downTime = SystemClock.uptimeMillis()
@@ -898,8 +803,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun dispatchPlayPause() {
-        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Воспроизведение / пауза")
+    private fun dispatchPlay() {
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, "Воспроизвести")
+    }
+
+    private fun dispatchPause() {
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, "Пауза")
     }
 
     private fun dispatchNextTrack() {
@@ -1248,10 +1157,6 @@ class MainActivity : Activity() {
         private const val REQUEST_BLUETOOTH_CONNECT = 410
         private const val ACTION_BATTERY_LEVEL_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
         private const val EXTRA_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
-        private const val PREFS_NAME = "aken_control_preferences"
-        private const val PREF_PREVIOUS_TRACK_MODE = "previous_track_mode"
-        private const val PREVIOUS_MODE_IMMEDIATE = "immediate"
-        private const val PREVIOUS_MODE_RESTART_THEN_PREVIOUS = "restart_then_previous_unavailable"
         private const val MEDIA_KEY_UP_DELAY_MS = 70L
         private const val REPOSITORY_URL = "https://github.com/gitsirop/aken-control"
         private const val GITHUB_PROFILE_URL = "https://github.com/gitsirop"
