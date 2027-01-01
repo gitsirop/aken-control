@@ -9,35 +9,38 @@ import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.IOException
 import java.util.UUID
 
 /**
- * AKEN Control companion app for the AKEN A060 Bluetooth headset.
- * Battery is displayed only when Android supplies a valid system broadcast value.
- * The single value is not represented as separate earbud/case percentages.
+ * AKEN Control companion app for AKEN A060.
+ * Media transport uses Android media key events; volume controls the system
+ * music stream. These are standard Android controls, not proprietary earbud
+ * configuration commands.
  */
 class MainActivity : Activity() {
-
     private val background = Color.rgb(11, 13, 14)
     private val panel = Color.rgb(25, 29, 30)
     private val panelAlt = Color.rgb(33, 38, 39)
@@ -51,6 +54,7 @@ class MainActivity : Activity() {
     private var a2dp: BluetoothA2dp? = null
     private var headset: BluetoothHeadset? = null
     private var profileRequestsStarted = false
+    private lateinit var audioManager: AudioManager
 
     private lateinit var connectionValue: TextView
     private lateinit var connectionDetail: TextView
@@ -65,11 +69,17 @@ class MainActivity : Activity() {
     private lateinit var diagnosticsValue: TextView
     private val diagnosticLines = mutableListOf<String>()
     private var receiverRegistered = false
+
     private lateinit var sppStatusValue: TextView
     private lateinit var sppProbeButton: Button
     @Volatile private var sppProbeInProgress = false
     @Volatile private var activeSppSocket: BluetoothSocket? = null
     private var sppProbeThread: Thread? = null
+
+    private lateinit var volumeValue: TextView
+    private lateinit var volumeSeekBar: SeekBar
+    private lateinit var mediaStatusValue: TextView
+    private var updatingVolumeUi = false
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -82,11 +92,8 @@ class MainActivity : Activity() {
             }
             val name = device?.let { safeDeviceName(it) } ?: "Bluetooth"
             when (intent.action) {
-                "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
-                    val level = intent.getIntExtra(
-                        "android.bluetooth.device.extra.BATTERY_LEVEL",
-                        -1
-                    )
+                ACTION_BATTERY_LEVEL_CHANGED -> {
+                    val level = intent.getIntExtra(EXTRA_BATTERY_LEVEL, -1)
                     val isTargetDevice = device != null &&
                         (targetDeviceAddress == null || device.address == targetDeviceAddress) &&
                         (safeDeviceName(device).orEmpty().contains("A060", ignoreCase = true) ||
@@ -127,6 +134,8 @@ class MainActivity : Activity() {
 
         bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         adapter = bluetoothManager.adapter
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
         buildInterface()
         registerBluetoothReceiver()
         addDiagnostic("Диагностика запущена. Android API ${Build.VERSION.SDK_INT}.")
@@ -137,20 +146,26 @@ class MainActivity : Activity() {
         } else {
             requestBluetoothPermission()
         }
+        refreshVolumeUi()
     }
 
     override fun onResume() {
         super.onResume()
+        setVolumeControlStream(AudioManager.STREAM_MUSIC)
         if (::connectionValue.isInitialized && hasBluetoothConnectPermission()) {
             requestBluetoothProfiles()
             refreshBluetoothState()
             refreshBatteryReading()
         }
+        if (::volumeSeekBar.isInitialized) refreshVolumeUi()
     }
 
     override fun onDestroy() {
         if (receiverRegistered) {
-            try { unregisterReceiver(bluetoothReceiver) } catch (_: IllegalArgumentException) { }
+            try {
+                unregisterReceiver(bluetoothReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
             receiverRegistered = false
         }
         try {
@@ -162,7 +177,6 @@ class MainActivity : Activity() {
             a2dp?.let { adapter?.closeProfileProxy(BluetoothProfile.A2DP, it) }
             headset?.let { adapter?.closeProfileProxy(BluetoothProfile.HEADSET, it) }
         } catch (_: SecurityException) {
-            // The system may revoke access while the activity is closing.
         }
         super.onDestroy()
     }
@@ -176,7 +190,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(28), dp(22), dp(30))
         }
-
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -189,17 +202,16 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val version = TextView(this).apply {
-            text = "VERSION  0.3.1"
-            setTextColor(accent)
+            text = "VERSION  0.4.0"
+            setTextColor(textMain)
             textSize = 10f
             letterSpacing = 0.10f
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            setBackground(rounded(accent, 0x2233, dp(20).toFloat()))
+            setBackground(rounded(panelAlt, 0xFFFFFFFF.toInt(), dp(20).toFloat()))
         }
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(version)
         page.addView(header)
-
         addSpace(page, 34)
         page.addView(label("ВАШЕ УСТРОЙСТВО"))
         addSpace(page, 7)
@@ -243,8 +255,8 @@ class MainActivity : Activity() {
         deviceNameValue = body("A060", textMain)
         deviceCard.addView(deviceNameValue)
         page.addView(deviceCard)
-
         addSpace(page, 25)
+
         page.addView(label("ЗАРЯД АККУМУЛЯТОРА"))
         addSpace(page, 11)
         val batteryPanel = card().apply {
@@ -261,10 +273,72 @@ class MainActivity : Activity() {
         addSpace(page, 10)
         batterySummary = body("Ожидаем системное событие изменения заряда.", textMuted)
         page.addView(batterySummary)
+        addSpace(page, 22)
 
-        addSpace(page, 24)
+        // New v0.4.0 section: Android media transport and system music volume.
+        val audioControlsCard = card()
+        audioControlsCard.addView(label("AUDIO CONTROLS"))
+        addSpace(audioControlsCard, 8)
+        audioControlsCard.addView(title("Управление воспроизведением", 18f))
+        addSpace(audioControlsCard, 6)
+        audioControlsCard.addView(body(
+            "Команды отправляются активному медиаплееру Android. Работа с A060 зависит от текущего Bluetooth-аудиомаршрута.",
+            textMuted
+        ))
+        addSpace(audioControlsCard, 14)
+        val transportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        transportRow.addView(transportButton("|◀", "Предыдущий трек") {
+            dispatchMediaCommand(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Предыдущий трек")
+        }, weightedParams().apply { marginEnd = dp(6) })
+        transportRow.addView(transportButton("▶Ⅱ", "Воспроизведение / пауза") {
+            dispatchMediaCommand(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Воспроизведение / пауза")
+        }, weightedParams().apply { marginStart = dp(3); marginEnd = dp(3) })
+        transportRow.addView(transportButton("▶|", "Следующий трек") {
+            dispatchMediaCommand(KeyEvent.KEYCODE_MEDIA_NEXT, "Следующий трек")
+        }, weightedParams().apply { marginStart = dp(6) })
+        audioControlsCard.addView(transportRow)
+        addSpace(audioControlsCard, 16)
+        audioControlsCard.addView(divider())
+        addSpace(audioControlsCard, 13)
+        volumeValue = body("Громкость мультимедиа", textMain)
+        audioControlsCard.addView(volumeValue)
+        addSpace(audioControlsCard, 5)
+        val volumeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        volumeRow.addView(transportButton("−", "Уменьшить громкость") {
+            adjustMusicVolume(AudioManager.ADJUST_LOWER)
+        }, LinearLayout.LayoutParams(dp(48), dp(46)))
+        volumeSeekBar = SeekBar(this).apply {
+            max = 100
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && !updatingVolumeUi) setMusicVolumeFromPercent(progress)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    refreshVolumeUi()
+                }
+            })
+        }
+        volumeRow.addView(volumeSeekBar, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            marginStart = dp(7)
+            marginEnd = dp(7)
+        })
+        volumeRow.addView(transportButton("+", "Увеличить громкость") {
+            adjustMusicVolume(AudioManager.ADJUST_RAISE)
+        }, LinearLayout.LayoutParams(dp(48), dp(46)))
+        audioControlsCard.addView(volumeRow)
+        addSpace(audioControlsCard, 5)
+        mediaStatusValue = body("Управление использует системную громкость и медиакнопки Android.", textMuted)
+        audioControlsCard.addView(mediaStatusValue)
+        page.addView(audioControlsCard)
+        addSpace(page, 22)
 
-        // Mode controls are intentionally informational until a verified A060 command protocol is known.
         val audioModesCard = card()
         audioModesCard.addView(label("AUDIO MODES"))
         addSpace(audioModesCard, 8)
@@ -301,8 +375,8 @@ class MainActivity : Activity() {
             warning
         ))
         page.addView(audioModesCard)
-
         addSpace(page, 20)
+
         val protocolCard = card()
         protocolCard.addView(label("PROTOCOL RESEARCH"))
         addSpace(protocolCard, 8)
@@ -316,22 +390,20 @@ class MainActivity : Activity() {
         sppStatusValue = body("Проверка ещё не выполнялась.", textMuted)
         protocolCard.addView(sppStatusValue)
         addSpace(protocolCard, 10)
-        sppProbeButton = actionButton("Проверить доступность SPP", false) {
-            startSppProbe()
-        }
+        sppProbeButton = actionButton("Проверить доступность SPP", false) { startSppProbe() }
         protocolCard.addView(sppProbeButton)
         page.addView(protocolCard)
-
         addSpace(page, 24)
+
         page.addView(label("БЫСТРЫЕ ДЕЙСТВИЯ"))
         addSpace(page, 10)
         refreshButton = actionButton("Обновить состояние", true) {
-            if (!hasBluetoothConnectPermission()) {
-                requestBluetoothPermission()
-            } else {
+            if (!hasBluetoothConnectPermission()) requestBluetoothPermission()
+            else {
                 requestBluetoothProfiles()
                 refreshBluetoothState()
                 refreshBatteryReading()
+                refreshVolumeUi()
             }
         }
         page.addView(refreshButton)
@@ -339,17 +411,20 @@ class MainActivity : Activity() {
         page.addView(actionButton("Открыть настройки Bluetooth", false) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         })
-
         addSpace(page, 25)
+
         val note = card()
         note.addView(label("ЧТО ДАЛЬШЕ"))
         addSpace(note, 8)
         note.addView(title("Исследование функций A060", 17f))
         addSpace(note, 6)
-        note.addView(body("Следующий этап — проверить доступные GATT-сервисы и выяснить, существует ли собственный протокол для заряда, сенсорного управления и дополнительных режимов. Пока это не подтверждено.", textMuted))
+        note.addView(body(
+            "Управление музыкой и системной громкостью работает через Android. Следующий этап — выяснить, существуют ли фирменные команды для сенсорного управления и дополнительных режимов A060.",
+            textMuted
+        ))
         page.addView(note)
-
         addSpace(page, 20)
+
         val diagnosticsCard = card()
         diagnosticsCard.addView(label("BLUETOOTH DIAGNOSTICS"))
         addSpace(diagnosticsCard, 8)
@@ -364,7 +439,6 @@ class MainActivity : Activity() {
             addDiagnostic("Журнал очищен.")
         })
         page.addView(diagnosticsCard)
-
         addSpace(page, 22)
         pairedValue = body("Локальная проверка. Интернет-протоколы и аккаунты не используются.", textMuted)
         page.addView(pairedValue)
@@ -373,11 +447,10 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
-
     private fun registerBluetoothReceiver() {
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
-            addAction("android.bluetooth.device.action.BATTERY_LEVEL_CHANGED")
+            addAction(ACTION_BATTERY_LEVEL_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)
@@ -395,43 +468,27 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Displays a battery percentage only when Android actually supplies it
-     * through the broadcast extra. BluetoothDevice.batteryLevel/getBatteryLevel
-     * is hidden from the public Android SDK and must not be called here.
-     */
-    private fun refreshBatteryReading(
-        device: BluetoothDevice? = null,
-        reportedLevel: Int? = null
-    ) {
+    private fun refreshBatteryReading(device: BluetoothDevice? = null, reportedLevel: Int? = null) {
         if (!::batterySummary.isInitialized || !::batteryValue.isInitialized) return
-
         if (!hasBluetoothConnectPermission()) {
             batterySummary.text = "Нет разрешения на чтение Bluetooth-состояния."
             return
         }
-
         if (device != null) {
             targetDeviceAddress = device.address
             safeDeviceName(device)?.let { latestBatteryDeviceName = it }
         }
-
         if (reportedLevel == null) {
             renderBatteryValue()
             return
         }
-
         if (reportedLevel in 0..100) {
             latestBatteryLevel = reportedLevel
-            if (device != null) {
-                latestBatteryDeviceName = safeDeviceName(device) ?: "A060"
-            }
+            if (device != null) latestBatteryDeviceName = safeDeviceName(device) ?: "A060"
             renderBatteryValue()
             addDiagnostic("Получено событие заряда: $latestBatteryDeviceName — $reportedLevel%.")
         } else {
-            batterySummary.text =
-                "Получено событие заряда, но Android передал неизвестное значение ($reportedLevel). " +
-                "Последнее достоверное значение сохранено."
+            batterySummary.text = "Получено событие заряда, но Android передал неизвестное значение ($reportedLevel). Последнее достоверное значение сохранено."
             addDiagnostic("Событие заряда от $latestBatteryDeviceName: неизвестное значение ($reportedLevel).")
         }
     }
@@ -440,15 +497,64 @@ class MainActivity : Activity() {
         val level = latestBatteryLevel
         if (level == null) {
             batteryValue.text = "—"
-            batterySummary.text =
-                "Ожидаем системное событие изменения заряда. " +
-                "Прямой запрос уровня заряда недоступен через публичный Android API."
+            batterySummary.text = "Ожидаем системное событие изменения заряда. Прямой запрос уровня заряда недоступен через публичный Android API."
         } else {
             batteryValue.text = "$level%"
-            batterySummary.text =
-                "Последнее значение от Android для $latestBatteryDeviceName. " +
-                "Это общий показатель Bluetooth-устройства, не отдельный заряд каждого наушника или кейса."
+            batterySummary.text = "Последнее значение от Android для $latestBatteryDeviceName. Это общий показатель Bluetooth-устройства, не отдельный заряд каждого наушника или кейса."
         }
+    }
+
+    private fun dispatchMediaCommand(keyCode: Int, label: String) {
+        try {
+            val now = android.os.SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(android.os.SystemClock.uptimeMillis(), now, KeyEvent.ACTION_UP, keyCode, 0))
+            mediaStatusValue.text = "Команда «$label» отправлена активному медиаплееру Android. Результат зависит от приложения воспроизведения."
+            addDiagnostic("Медиакоманда отправлена: $label.")
+        } catch (error: Exception) {
+            mediaStatusValue.text = "Не удалось отправить медиакоманду: ${error.localizedMessage ?: error.javaClass.simpleName}."
+            addDiagnostic("Ошибка медиакоманды $label: ${error.message ?: error.javaClass.simpleName}.")
+        }
+    }
+
+    private fun setMusicVolumeFromPercent(percent: Int) {
+        try {
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val target = ((percent.coerceIn(0, 100) / 100f) * max).toInt().coerceIn(0, max)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            updateVolumeLabel()
+        } catch (error: Exception) {
+            mediaStatusValue.text = "Не удалось изменить системную громкость: ${error.localizedMessage ?: error.javaClass.simpleName}."
+        }
+    }
+
+    private fun adjustMusicVolume(direction: Int) {
+        try {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+            refreshVolumeUi()
+            addDiagnostic(if (direction == AudioManager.ADJUST_RAISE) "Громкость мультимедиа увеличена." else "Громкость мультимедиа уменьшена.")
+        } catch (error: Exception) {
+            mediaStatusValue.text = "Не удалось изменить громкость: ${error.localizedMessage ?: error.javaClass.simpleName}."
+        }
+    }
+
+    private fun refreshVolumeUi() {
+        if (!::volumeSeekBar.isInitialized) return
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val percent = ((current * 100f) / max).toInt()
+        updatingVolumeUi = true
+        volumeSeekBar.progress = percent
+        updatingVolumeUi = false
+        updateVolumeLabel()
+    }
+
+    private fun updateVolumeLabel() {
+        if (!::volumeValue.isInitialized) return
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val percent = ((current * 100f) / max).toInt()
+        volumeValue.text = "Громкость мультимедиа · $percent%"
     }
 
     private fun addDiagnostic(message: String) {
@@ -494,27 +600,23 @@ class MainActivity : Activity() {
                 pairedValue.text = "Нет доступа к состоянию устройств, пока Bluetooth выключен."
                 return
             }
-
             val pairedDevices = btAdapter.bondedDevices.orEmpty()
             val target = pairedDevices.firstOrNull { device ->
                 val name = safeDeviceName(device).orEmpty()
                 name.equals("A060", ignoreCase = true) || name.contains("A060", ignoreCase = true)
             }
-
             if (target == null) {
                 setConnection("A060 не найден", "Сначала сопряги наушники с телефоном в системных настройках Bluetooth.", false)
                 deviceNameValue.text = "Не найдено среди сопряжённых"
                 pairedValue.text = "Сопряжённых Bluetooth-устройств: ${pairedDevices.size}."
                 return
             }
-
             val name = safeDeviceName(target) ?: "A060"
             targetDeviceAddress = target.address
             deviceNameValue.text = name
             val a2dpConnected = isConnectedByProfile(a2dp, target)
             val headsetConnected = isConnectedByProfile(headset, target)
             val anyProfileReady = a2dp != null || headset != null
-
             when {
                 a2dpConnected && headsetConnected -> setConnection("Подключены", "Доступны музыка и профиль телефонных звонков.", true)
                 a2dpConnected -> setConnection("Подключены", "Мультимедийное аудио активно. Профиль звонков отдельно не подтверждён.", true)
@@ -534,7 +636,7 @@ class MainActivity : Activity() {
     private fun isConnectedByProfile(profile: BluetoothProfile?, device: BluetoothDevice): Boolean {
         if (profile == null) return false
         return try {
-            profile.getConnectedDevices().any { it.address == device.address }
+            profile.connectedDevices.any { it.address == device.address }
         } catch (_: SecurityException) {
             false
         }
@@ -564,11 +666,7 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_BLUETOOTH_CONNECT) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
@@ -586,27 +684,15 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Разреши доступ к ближайшим устройствам Bluetooth", Toast.LENGTH_LONG).show()
     }
 
-    private fun modeInfoRow(
-        modeName: String,
-        detail: String,
-        status: String,
-        isAvailable: Boolean
-    ): LinearLayout {
+    private fun modeInfoRow(modeName: String, detail: String, status: String, isAvailable: Boolean): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
-            // Unverified modes remain visible for context, but look disabled.
             alpha = if (isAvailable) 1.0f else 0.42f
-            contentDescription = if (isAvailable) {
-                "$modeName — доступен"
-            } else {
-                "$modeName — недоступен: поддержка не подтверждена"
-            }
+            contentDescription = if (isAvailable) "$modeName — доступен" else "$modeName — недоступен: поддержка не подтверждена"
         }
-        val copy = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         copy.addView(title(modeName, 15f))
         addSpace(copy, 3)
         copy.addView(body(detail, textMuted))
@@ -617,26 +703,13 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(if (isAvailable) this@MainActivity.background else textMuted)
             setPadding(dp(8), dp(6), dp(8), dp(6))
-            setBackground(
-                rounded(
-                    if (isAvailable) accent else Color.rgb(42, 48, 47),
-                    0xFFFFFFFF.toInt(),
-                    dp(12).toFloat()
-                )
-            )
+            setBackground(rounded(if (isAvailable) accent else Color.rgb(42, 48, 47), 0xFFFFFFFF.toInt(), dp(12).toFloat()))
         }
         row.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = dp(8)
-        })
+        row.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         return row
     }
 
-    /**
-     * Read-only SPP availability probe. It opens the standard RFCOMM SPP channel,
-     * sends no payload, and closes the socket immediately. A successful connection
-     * confirms only that the channel is reachable, not which commands the earbuds use.
-     */
     private fun startSppProbe() {
         if (!hasBluetoothConnectPermission()) {
             sppStatusValue.text = "Нужно разрешение Bluetooth. Разреши доступ и повтори проверку."
@@ -644,48 +717,38 @@ class MainActivity : Activity() {
             return
         }
         if (sppProbeInProgress) return
-
         val btAdapter = adapter
         if (btAdapter == null || !btAdapter.isEnabled) {
             sppStatusValue.text = "Включи Bluetooth и подключи AKEN A060 перед проверкой."
             addDiagnostic("Проверка SPP не запущена: Bluetooth выключен или недоступен.")
             return
         }
-
         val target = try {
             btAdapter.bondedDevices.firstOrNull { device ->
-                device.address == targetDeviceAddress ||
-                    safeDeviceName(device).orEmpty().contains("A060", ignoreCase = true)
+                device.address == targetDeviceAddress || safeDeviceName(device).orEmpty().contains("A060", ignoreCase = true)
             }
         } catch (_: SecurityException) {
             null
         }
-
         if (target == null) {
             sppStatusValue.text = "A060 не найден среди сопряжённых устройств."
             addDiagnostic("Проверка SPP не запущена: A060 не найден.")
             return
         }
-
         sppProbeInProgress = true
         sppProbeButton.isEnabled = false
         sppStatusValue.text = "Проверяем RFCOMM SPP-канал…"
         addDiagnostic("Начата read-only проверка SPP для A060. Данные не отправляются.")
-
         val worker = Thread({
             var socket: BluetoothSocket? = null
             var connected = false
-            var result = ""
+            var result: String
             try {
                 socket = target.createRfcommSocketToServiceRecord(SPP_UUID)
                 activeSppSocket = socket
                 socket.connect()
                 connected = socket.isConnected
-                result = if (connected) {
-                    "SPP RFCOMM-канал открылся. Никакие команды не отправлялись; протокол управления ещё нужно определить."
-                } else {
-                    "Сокет создан, но соединение не подтвердилось."
-                }
+                result = if (connected) "SPP RFCOMM-канал открылся. Никакие команды не отправлялись; протокол управления ещё нужно определить." else "Сокет создан, но соединение не подтвердилось."
             } catch (error: SecurityException) {
                 result = "Нет разрешения Android на Bluetooth-подключение: ${error.message ?: "доступ запрещён"}."
             } catch (error: IOException) {
@@ -693,32 +756,39 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 result = "Ошибка проверки SPP: ${error.message ?: error.javaClass.simpleName}."
             } finally {
-                try {
-                    socket?.close()
-                } catch (_: IOException) {
-                }
+                try { socket?.close() } catch (_: IOException) { }
                 activeSppSocket = null
                 sppProbeInProgress = false
-                val finalResult = result
-                val wasConnected = connected
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && ::sppStatusValue.isInitialized) {
-                        sppStatusValue.text = finalResult
-                        if (::sppProbeButton.isInitialized) sppProbeButton.isEnabled = true
-                        addDiagnostic(
-                            if (wasConnected) {
-                                "SPP RFCOMM доступен. Тест завершён без отправки данных."
-                            } else {
-                                "Проверка SPP завершилась без соединения: $finalResult"
-                            }
-                        )
-                    }
+            }
+            val finalResult = result
+            val wasConnected = connected
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::sppStatusValue.isInitialized) {
+                    sppStatusValue.text = finalResult
+                    if (::sppProbeButton.isInitialized) sppProbeButton.isEnabled = true
+                    addDiagnostic(if (wasConnected) "SPP RFCOMM доступен. Тест завершён без отправки данных." else "Проверка SPP завершилась без соединения: $finalResult")
                 }
             }
         }, "AKEN-SPP-Probe")
         sppProbeThread = worker
         worker.start()
     }
+
+    private fun transportButton(text: String, description: String, action: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            contentDescription = description
+            isAllCaps = false
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(textMain)
+            setBackground(rounded(panelAlt, 0xFFFFFFFF.toInt(), dp(14).toFloat()))
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            setOnClickListener { action() }
+            minWidth = 0
+            minimumWidth = 0
+            minimumHeight = dp(46)
+        }
 
     private fun actionButton(text: String, primary: Boolean, action: () -> Unit): Button =
         Button(this).apply {
@@ -771,8 +841,6 @@ class MainActivity : Activity() {
         parent.addView(View(this), LinearLayout.LayoutParams(1, dp(heightDp)))
     }
 
-    private fun spaceView(widthDp: Int): View = View(this)
-
     private fun weightedParams() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 
     private fun rounded(color: Int, stroke: Int, radius: Float): GradientDrawable = GradientDrawable().apply {
@@ -785,6 +853,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_BLUETOOTH_CONNECT = 410
+        private const val ACTION_BATTERY_LEVEL_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        private const val EXTRA_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
