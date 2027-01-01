@@ -71,9 +71,11 @@ class MainActivity : Activity() {
             val name = device?.let { safeDeviceName(it) } ?: "Bluetooth"
             when (intent.action) {
                 "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
-                    val level = intent.getIntExtra("android.bluetooth.device.extra.BATTERY_LEVEL", -1)
-                    addDiagnostic("Событие заряда: $name — ${if (level in 0..100) "$level%" else "значение недоступно"}")
-                    refreshBatteryReading(device)
+                    val level = intent.getIntExtra(
+                        "android.bluetooth.device.extra.BATTERY_LEVEL",
+                        -1
+                    )
+                    refreshBatteryReading(device, level)
                 }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> addDiagnostic("Устройство подключено: $name")
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> addDiagnostic("Устройство отключено: $name")
@@ -337,33 +339,41 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refreshBatteryReading(device: BluetoothDevice? = null) {
+    /**
+     * Displays a battery percentage only when Android actually supplies it
+     * through the broadcast extra. BluetoothDevice.batteryLevel/getBatteryLevel
+     * is hidden from the public Android SDK and must not be called here.
+     */
+    private fun refreshBatteryReading(
+        device: BluetoothDevice? = null,
+        reportedLevel: Int? = null
+    ) {
         if (!::batterySummary.isInitialized) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            batterySummary.text = "Android не предоставляет публичное чтение Bluetooth-батареи на этой версии."
-            return
-        }
+
         if (!hasBluetoothConnectPermission()) {
             batterySummary.text = "Нет разрешения на чтение Bluetooth-состояния."
             return
         }
-        try {
-            val target = device ?: adapter?.bondedDevices?.firstOrNull {
-                safeDeviceName(it).orEmpty().contains("A060", ignoreCase = true)
-            }
-            val level = target?.batteryLevel ?: -1
-            batterySummary.text = if (level in 0..100) {
-                "Данные Android о заряде A060: $level%. Это системное значение устройства; оно не обязательно разделяет левый и правый наушники и не показывает кейс."
-            } else {
-                "Android пока не предоставляет приложению значение заряда A060. События будут записываться ниже, если система их отправит."
-            }
-            addDiagnostic("Проверка batteryLevel: ${if (level in 0..100) "$level%" else "неизвестно (-1)"}.")
-        } catch (error: SecurityException) {
-            batterySummary.text = "Android запретил чтение Bluetooth-батареи."
-            addDiagnostic("Ошибка доступа к заряду: SecurityException.")
-        } catch (error: Exception) {
-            batterySummary.text = "Не удалось прочитать заряд: ${error.localizedMessage ?: "неизвестная ошибка"}"
-            addDiagnostic("Ошибка чтения заряда: ${error.javaClass.simpleName}.")
+
+        if (reportedLevel == null) {
+            batterySummary.text =
+                "Ожидаем системное событие изменения заряда. " +
+                "Прямой запрос уровня заряда недоступен через публичный Android API."
+            return
+        }
+
+        val deviceName = device?.let { safeDeviceName(it) } ?: "Bluetooth-устройство"
+        if (reportedLevel in 0..100) {
+            batterySummary.text =
+                "Android сообщил заряд $deviceName: $reportedLevel%. " +
+                "Это общий показатель Bluetooth-устройства: он не разделяет " +
+                "левый и правый наушники и не показывает кейс."
+            addDiagnostic("Получено событие заряда: $deviceName — $reportedLevel%.")
+        } else {
+            batterySummary.text =
+                "Получено событие заряда от $deviceName, " +
+                "но уровень неизвестен ($reportedLevel)."
+            addDiagnostic("Событие заряда от $deviceName: неизвестное значение ($reportedLevel).")
         }
     }
 
