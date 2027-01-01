@@ -134,7 +134,7 @@ class MainActivity : Activity() {
             textSize = 10f
             letterSpacing = 0.10f
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(accent, 0x2233, dp(20).toFloat())
+            setBackground(rounded(accent, 0x2233, dp(20).toFloat()))
         }
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(version)
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
             textSize = 31f
             setTextColor(accent)
             gravity = Gravity.CENTER
-            background = rounded(panelAlt, 0xFFFFFFFF.toInt(), dp(20).toFloat())
+            setBackground(rounded(panelAlt, 0xFFFFFFFF.toInt(), dp(20).toFloat()))
             setPadding(dp(15), dp(12), dp(15), dp(12))
         }
         val deviceText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -387,8 +387,8 @@ class MainActivity : Activity() {
             isAllCaps = false
             textSize = 14f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(if (primary) background else textMain)
-            background = rounded(if (primary) accent else panelAlt, 0xFFFFFFFF.toInt(), dp(16).toFloat())
+            setTextColor(if (primary) this@MainActivity.background else textMain)
+            setBackground(rounded(if (primary) accent else panelAlt, 0xFFFFFFFF.toInt(), dp(16).toFloat()))
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setOnClickListener { action() }
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
@@ -397,7 +397,7 @@ class MainActivity : Activity() {
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(17), dp(17), dp(17), dp(17))
-        background = rounded(panel, 0xFFFFFFFF.toInt(), dp(22).toFloat())
+        setBackground(rounded(panel, 0xFFFFFFFF.toInt(), dp(22).toFloat()))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
