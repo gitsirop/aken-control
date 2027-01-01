@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.BroadcastReceiver
@@ -27,6 +28,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.IOException
+import java.util.UUID
 
 /**
  * AKEN Control companion app for the AKEN A060 Bluetooth headset.
@@ -62,6 +65,11 @@ class MainActivity : Activity() {
     private lateinit var diagnosticsValue: TextView
     private val diagnosticLines = mutableListOf<String>()
     private var receiverRegistered = false
+    private lateinit var sppStatusValue: TextView
+    private lateinit var sppProbeButton: Button
+    @Volatile private var sppProbeInProgress = false
+    @Volatile private var activeSppSocket: BluetoothSocket? = null
+    private var sppProbeThread: Thread? = null
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -146,6 +154,11 @@ class MainActivity : Activity() {
             receiverRegistered = false
         }
         try {
+            activeSppSocket?.close()
+        } catch (_: IOException) {
+        }
+        sppProbeThread?.interrupt()
+        try {
             a2dp?.let { adapter?.closeProfileProxy(BluetoothProfile.A2DP, it) }
             headset?.let { adapter?.closeProfileProxy(BluetoothProfile.HEADSET, it) }
         } catch (_: SecurityException) {
@@ -176,7 +189,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val version = TextView(this).apply {
-            text = "BETA  0.1"
+            text = "VERSION  0.3.0"
             setTextColor(accent)
             textSize = 10f
             letterSpacing = 0.10f
@@ -248,6 +261,66 @@ class MainActivity : Activity() {
         addSpace(page, 10)
         batterySummary = body("Ожидаем системное событие изменения заряда.", textMuted)
         page.addView(batterySummary)
+
+        addSpace(page, 24)
+
+        // Mode controls are intentionally informational until a verified A060 command protocol is known.
+        val audioModesCard = card()
+        audioModesCard.addView(label("AUDIO MODES"))
+        addSpace(audioModesCard, 8)
+        audioModesCard.addView(title("Режимы звучания", 18f))
+        addSpace(audioModesCard, 6)
+        audioModesCard.addView(body(
+            "Пока доступно обычное Bluetooth-воспроизведение. Команды ANC и прозрачности для этой аппаратной версии A060 ещё не подтверждены.",
+            textMuted
+        ))
+        addSpace(audioModesCard, 12)
+        audioModesCard.addView(modeInfoRow(
+            "Обычный режим",
+            "Стандартное воспроизведение без подтверждённых дополнительных режимов.",
+            "БАЗОВЫЙ",
+            true
+        ))
+        audioModesCard.addView(divider())
+        audioModesCard.addView(modeInfoRow(
+            "Шумоподавление ANC",
+            "Не включаем: наличие ANC и команда переключения не подтверждены.",
+            "НЕ ПОДТВЕРЖДЕНО",
+            false
+        ))
+        audioModesCard.addView(divider())
+        audioModesCard.addView(modeInfoRow(
+            "Прозрачность",
+            "Передача внешнего звука через микрофоны пока не подтверждена.",
+            "НЕ ПОДТВЕРЖДЕНО",
+            false
+        ))
+        addSpace(audioModesCard, 10)
+        audioModesCard.addView(body(
+            "Важно: ENC подавляет окружающий шум в микрофоне во время звонка. Это не ANC для прослушивания и не режим прозрачности.",
+            warning
+        ))
+        page.addView(audioModesCard)
+
+        addSpace(page, 20)
+        val protocolCard = card()
+        protocolCard.addView(label("PROTOCOL RESEARCH"))
+        addSpace(protocolCard, 8)
+        protocolCard.addView(title("Проверка Bluetooth SPP", 17f))
+        addSpace(protocolCard, 6)
+        protocolCard.addView(body(
+            "В сведениях A060 отображается профиль SPP. Проверка попробует открыть стандартный RFCOMM-канал и сразу закрыть его. Никакие команды или данные на наушники не отправляются.",
+            textMuted
+        ))
+        addSpace(protocolCard, 10)
+        sppStatusValue = body("Проверка ещё не выполнялась.", textMuted)
+        protocolCard.addView(sppStatusValue)
+        addSpace(protocolCard, 10)
+        sppProbeButton = actionButton("Проверить доступность SPP", false) {
+            startSppProbe()
+        }
+        protocolCard.addView(sppProbeButton)
+        page.addView(protocolCard)
 
         addSpace(page, 24)
         page.addView(label("БЫСТРЫЕ ДЕЙСТВИЯ"))
@@ -513,6 +586,127 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Разреши доступ к ближайшим устройствам Bluetooth", Toast.LENGTH_LONG).show()
     }
 
+    private fun modeInfoRow(
+        modeName: String,
+        detail: String,
+        status: String,
+        isAvailable: Boolean
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val copy = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        copy.addView(title(modeName, 15f))
+        addSpace(copy, 3)
+        copy.addView(body(detail, textMuted))
+        val state = TextView(this).apply {
+            text = status
+            textSize = 9f
+            letterSpacing = 0.04f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (isAvailable) this@MainActivity.background else warning)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackground(rounded(if (isAvailable) accent else panelAlt, 0xFFFFFFFF.toInt(), dp(12).toFloat()))
+        }
+        row.addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(state, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(8)
+        })
+        return row
+    }
+
+    /**
+     * Read-only SPP availability probe. It opens the standard RFCOMM SPP channel,
+     * sends no payload, and closes the socket immediately. A successful connection
+     * confirms only that the channel is reachable, not which commands the earbuds use.
+     */
+    private fun startSppProbe() {
+        if (!hasBluetoothConnectPermission()) {
+            sppStatusValue.text = "Нужно разрешение Bluetooth. Разреши доступ и повтори проверку."
+            requestBluetoothPermission()
+            return
+        }
+        if (sppProbeInProgress) return
+
+        val btAdapter = adapter
+        if (btAdapter == null || !btAdapter.isEnabled) {
+            sppStatusValue.text = "Включи Bluetooth и подключи AKEN A060 перед проверкой."
+            addDiagnostic("Проверка SPP не запущена: Bluetooth выключен или недоступен.")
+            return
+        }
+
+        val target = try {
+            btAdapter.bondedDevices.firstOrNull { device ->
+                device.address == targetDeviceAddress ||
+                    safeDeviceName(device).orEmpty().contains("A060", ignoreCase = true)
+            }
+        } catch (_: SecurityException) {
+            null
+        }
+
+        if (target == null) {
+            sppStatusValue.text = "A060 не найден среди сопряжённых устройств."
+            addDiagnostic("Проверка SPP не запущена: A060 не найден.")
+            return
+        }
+
+        sppProbeInProgress = true
+        sppProbeButton.isEnabled = false
+        sppStatusValue.text = "Проверяем RFCOMM SPP-канал…"
+        addDiagnostic("Начата read-only проверка SPP для A060. Данные не отправляются.")
+
+        val worker = Thread({
+            var socket: BluetoothSocket? = null
+            var connected = false
+            var result = ""
+            try {
+                socket = target.createRfcommSocketToServiceRecord(SPP_UUID)
+                activeSppSocket = socket
+                socket.connect()
+                connected = socket.isConnected
+                result = if (connected) {
+                    "SPP RFCOMM-канал открылся. Никакие команды не отправлялись; протокол управления ещё нужно определить."
+                } else {
+                    "Сокет создан, но соединение не подтвердилось."
+                }
+            } catch (error: SecurityException) {
+                result = "Нет разрешения Android на Bluetooth-подключение: ${error.message ?: "доступ запрещён"}."
+            } catch (error: IOException) {
+                result = "SPP RFCOMM не открылся: ${error.message ?: error.javaClass.simpleName}."
+            } catch (error: Exception) {
+                result = "Ошибка проверки SPP: ${error.message ?: error.javaClass.simpleName}."
+            } finally {
+                try {
+                    socket?.close()
+                } catch (_: IOException) {
+                }
+                activeSppSocket = null
+                sppProbeInProgress = false
+                val finalResult = result
+                val wasConnected = connected
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && ::sppStatusValue.isInitialized) {
+                        sppStatusValue.text = finalResult
+                        if (::sppProbeButton.isInitialized) sppProbeButton.isEnabled = true
+                        addDiagnostic(
+                            if (wasConnected) {
+                                "SPP RFCOMM доступен. Тест завершён без отправки данных."
+                            } else {
+                                "Проверка SPP завершилась без соединения: $finalResult"
+                            }
+                        )
+                    }
+                }
+            }
+        }, "AKEN-SPP-Probe")
+        sppProbeThread = worker
+        worker.start()
+    }
+
     private fun actionButton(text: String, primary: Boolean, action: () -> Unit): Button =
         Button(this).apply {
             this.text = text
@@ -578,5 +772,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_BLUETOOTH_CONNECT = 410
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
