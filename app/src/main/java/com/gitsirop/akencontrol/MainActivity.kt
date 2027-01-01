@@ -11,7 +11,6 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -19,13 +18,12 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
-import android.media.session.MediaController
-import android.media.session.MediaSessionManager
-import android.media.session.PlaybackState
-import android.media.MediaMetadata
+import android.view.KeyEvent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -43,9 +41,9 @@ import java.util.UUID
 
 /**
  * AKEN Control companion app for AKEN A060.
- * Media transport uses Android MediaSession / MediaController APIs.
- * Volume controls the system music stream. These are standard Android
- * controls, not proprietary earbud configuration commands.
+ * Media transport uses Android's public media-key dispatch API.
+ * No Notification Listener or active-session access is used.
+ * Volume controls the system music stream.
  */
 class MainActivity : Activity() {
     private val background = Color.rgb(11, 13, 14)
@@ -86,8 +84,6 @@ class MainActivity : Activity() {
     private lateinit var volumeValue: TextView
     private lateinit var volumeSeekBar: SeekBar
     private lateinit var mediaStatusValue: TextView
-    private lateinit var mediaAccessStatus: TextView
-    private lateinit var mediaAccessButton: Button
     private var updatingVolumeUi = false
 
     private lateinit var rootContainer: FrameLayout
@@ -103,7 +99,7 @@ class MainActivity : Activity() {
     private var previousRestartRow: LinearLayout? = null
     private var previousImmediateMark: TextView? = null
     private var previousRestartMark: TextView? = null
-    private var restartedTrackIdentity: String? = null
+    private val mediaKeyHandler = Handler(Looper.getMainLooper())
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -161,6 +157,7 @@ class MainActivity : Activity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         previousTrackMode = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getString(PREF_PREVIOUS_TRACK_MODE, PREVIOUS_MODE_IMMEDIATE)
+            ?.takeIf { it == PREVIOUS_MODE_IMMEDIATE }
             ?: PREVIOUS_MODE_IMMEDIATE
 
         buildInterface()
@@ -185,7 +182,6 @@ class MainActivity : Activity() {
             refreshBatteryReading()
         }
         if (::volumeSeekBar.isInitialized) refreshVolumeUi()
-        if (::mediaAccessStatus.isInitialized) refreshMediaAccessUi()
     }
 
     override fun onBackPressed() {
@@ -350,7 +346,7 @@ class MainActivity : Activity() {
         audioControlsCard.addView(title("Управление воспроизведением", 18f))
         addSpace(audioControlsCard, 6)
         audioControlsCard.addView(body(
-            "Команды отправляются активному медиаплееру Android. Работа с A060 зависит от текущего Bluetooth-аудиомаршрута.",
+            "Команды отправляются стандартными медиакнопками Android. Приложение не читает уведомления и не получает название или позицию трека.",
             textMuted
         ))
         addSpace(audioControlsCard, 14)
@@ -358,9 +354,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        transportRow.addView(transportButton("|◀", "Предыдущий трек") {
+        val previousButton = transportButton("|◀", "Предыдущий трек") {
             dispatchPreviousTrack()
-        }, weightedParams().apply { marginEnd = dp(6) })
+        }
+        transportRow.addView(previousButton, weightedParams().apply { marginEnd = dp(6) })
         transportRow.addView(transportButton("▶Ⅱ", "Воспроизведение / пауза") {
             dispatchPlayPause()
         }, weightedParams().apply { marginStart = dp(3); marginEnd = dp(3) })
@@ -402,19 +399,11 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(48), dp(46)))
         audioControlsCard.addView(volumeRow)
         addSpace(audioControlsCard, 5)
-        mediaStatusValue = body("Команды будут отправляться напрямую активной медиасессии Android.", textMuted)
-        audioControlsCard.addView(mediaStatusValue)
-        addSpace(audioControlsCard, 9)
-        mediaAccessStatus = body(
-            "Для выбора активного плеера Android нужен специальный доступ к уведомлениям. Он требуется системному API медиасессий.",
+        mediaStatusValue = body(
+            "Команды отправляются стандартными медиакнопками Android. Доступ к уведомлениям не требуется; название трека и состояние воспроизведения приложение не читает.",
             textMuted
         )
-        audioControlsCard.addView(mediaAccessStatus)
-        addSpace(audioControlsCard, 8)
-        mediaAccessButton = actionButton("Настроить доступ к плееру", false) {
-            openNotificationAccessSettings()
-        }
-        audioControlsCard.addView(mediaAccessButton)
+        audioControlsCard.addView(mediaStatusValue)
         page.addView(audioControlsCard)
         addSpace(page, 22)
 
@@ -643,19 +632,20 @@ class MainActivity : Activity() {
         playerCard.addView(title("Предыдущий трек", 18f))
         addSpace(playerCard, 6)
         playerCard.addView(body(
-            "Выбери, как AKEN Control должна обрабатывать нажатие «Предыдущий трек». Настройка применяется поверх стандартного поведения кнопки плеера, если его медиасессия поддерживает перемотку.",
+            "Выбери действие кнопки «Предыдущий трек». Команды отправляются как стандартные медиакнопки Android без чтения уведомлений или состояния чужого плеера.",
             textMuted
         ))
         addSpace(playerCard, 14)
         previousImmediateRow = previousModeOption(
-            "immediate",
+            PREVIOUS_MODE_IMMEDIATE,
             "Переключать сразу",
-            "Каждое нажатие сразу отправляет команду перехода к предыдущему треку."
+            "Каждое нажатие отправляет системную команду Previous активному медиаплееру."
         )
         previousRestartRow = previousModeOption(
-            "restart_first",
-            "Сначала перезапустить трек",
-            "Первое нажатие возвращает текущий трек к началу. Следующее нажатие переключает на предыдущий."
+            PREVIOUS_MODE_RESTART_THEN_PREVIOUS,
+            "Сначала к началу, затем назад",
+            "Пока недоступно: без чтения позиции воспроизведения приложение не может надёжно определить, когда перезапустить трек, а когда перейти к предыдущему.",
+            enabled = false
         )
         playerCard.addView(previousImmediateRow)
         playerCard.addView(divider())
@@ -663,7 +653,7 @@ class MainActivity : Activity() {
         page.addView(playerCard)
         addSpace(page, 14)
         page.addView(body(
-            "Примечание: для прямого управления активным плеером Android попросит включить доступ к уведомлениям. AKEN Control использует его для получения активной медиасессии и отправки команд воспроизведения; содержимое уведомлений приложение не сохраняет.",
+            "AKEN Control не запрашивает доступ к уведомлениям и не читает медиасессии других приложений. Поэтому доступно только отправление стандартной команды Previous; точный переход сначала к началу трека зависит от самого плеера.",
             textMuted
         ))
         settingsScroll.addView(page)
@@ -678,14 +668,20 @@ class MainActivity : Activity() {
         updatePreviousModeUi()
     }
 
-    private fun previousModeOption(mode: String, heading: String, detail: String): LinearLayout {
+    private fun previousModeOption(
+        mode: String,
+        heading: String,
+        detail: String,
+        enabled: Boolean = true
+    ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(13), dp(10), dp(13))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { setPreviousTrackMode(mode) }
+            alpha = if (enabled) 1f else 0.42f
+            isClickable = enabled
+            isFocusable = enabled
+            if (enabled) setOnClickListener { setPreviousTrackMode(mode) }
         }
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         text.addView(title(heading, 15f))
@@ -709,34 +705,28 @@ class MainActivity : Activity() {
             0,
             dp(14).toFloat()
         ))
-        previousRestartRow?.setBackground(rounded(
-            if (!immediateSelected) panelAlt else Color.TRANSPARENT,
-            0,
-            dp(14).toFloat()
-        ))
+        previousRestartRow?.apply {
+            alpha = 0.42f
+            setBackground(rounded(Color.TRANSPARENT, 0, dp(14).toFloat()))
+        }
         previousImmediateMark?.apply {
             text = if (immediateSelected) "●" else "○"
             setTextColor(if (immediateSelected) accent else textMuted)
         }
         previousRestartMark?.apply {
-            text = if (!immediateSelected) "●" else "○"
-            setTextColor(if (!immediateSelected) accent else textMuted)
+            text = "—"
+            setTextColor(textMuted)
         }
     }
 
     private fun setPreviousTrackMode(mode: String) {
-        if (mode != PREVIOUS_MODE_IMMEDIATE && mode != PREVIOUS_MODE_RESTART_FIRST) return
+        if (mode != PREVIOUS_MODE_IMMEDIATE) return
         previousTrackMode = mode
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
             .putString(PREF_PREVIOUS_TRACK_MODE, mode)
             .apply()
-        restartedTrackIdentity = null
         updatePreviousModeUi()
-        addDiagnostic(if (mode == PREVIOUS_MODE_IMMEDIATE) {
-            "Поведение «Предыдущий трек»: переключать сразу."
-        } else {
-            "Поведение «Предыдущий трек»: сначала перезапуск текущего трека."
-        })
+        addDiagnostic("Поведение «Предыдущий трек»: отправлять команду Previous сразу.")
         Toast.makeText(this, "Настройка сохранена", Toast.LENGTH_SHORT).show()
     }
 
@@ -866,171 +856,58 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun hasNotificationListenerAccess(): Boolean {
-        val enabled = Settings.Secure.getString(
-            contentResolver,
-            "enabled_notification_listeners"
-        ).orEmpty()
-        return enabled.split(":").mapNotNull { ComponentName.unflattenFromString(it) }
-            .any { component ->
-                component.packageName == packageName &&
-                    component.className == AkenNotificationListener::class.java.name
-            }
-    }
-
-    private fun refreshMediaAccessUi() {
-        if (!::mediaAccessStatus.isInitialized || !::mediaAccessButton.isInitialized) return
-        if (hasNotificationListenerAccess()) {
-            mediaAccessStatus.text = "Доступ к медиасессиям включён. AKEN Control может обращаться к активному плееру Android."
-            mediaAccessButton.text = "Проверить активный плеер"
-            mediaAccessButton.setOnClickListener {
-                val controller = findActiveMediaController()
-                if (controller == null) {
-                    mediaStatusValue.text = "Активная медиасессия не найдена. Сначала запусти воспроизведение в плеере."
-                } else {
-                    mediaStatusValue.text = "Найден активный плеер: ${controller.packageName}. Управление готово."
-                }
-            }
-        } else {
-            mediaAccessStatus.text = "Для прямого управления разными плеерами Android нужен доступ к уведомлениям. Он позволяет получить список активных медиасессий. Содержимое уведомлений приложение не сохраняет."
-            mediaAccessButton.text = "Разрешить управление плеером"
-            mediaAccessButton.setOnClickListener { openNotificationAccessSettings() }
-        }
-    }
-
-    private fun openNotificationAccessSettings() {
+    /**
+     * Sends a standard media key to Android's current media-button consumer.
+     * This does not inspect notifications or enumerate other apps' media sessions.
+     */
+    private fun dispatchMediaKey(keyCode: Int, label: String, holdDurationMs: Long = 0L) {
         try {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        } catch (error: Exception) {
-            mediaStatusValue.text = "Не удалось открыть настройки доступа: ${error.localizedMessage ?: error.javaClass.simpleName}."
-        }
-    }
-
-    private fun findActiveMediaController(): MediaController? {
-        if (!hasNotificationListenerAccess()) return null
-        return try {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val sessions = manager.getActiveSessions(
-                ComponentName(this, AkenNotificationListener::class.java)
+            val downTime = SystemClock.uptimeMillis()
+            val downEvent = KeyEvent(
+                downTime,
+                downTime,
+                KeyEvent.ACTION_DOWN,
+                keyCode,
+                0
             )
-            sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-                ?: sessions.firstOrNull { controller ->
-                    val state = controller.playbackState?.state
-                    state == PlaybackState.STATE_PAUSED ||
-                        state == PlaybackState.STATE_BUFFERING ||
-                        state == PlaybackState.STATE_CONNECTING
-                }
-                ?: sessions.firstOrNull { it.metadata != null }
-                ?: sessions.firstOrNull()
-        } catch (error: SecurityException) {
-            addDiagnostic("Нет доступа к активным медиасессиям: ${error.message ?: "доступ запрещён"}.")
-            null
-        } catch (error: Exception) {
-            addDiagnostic("Не удалось получить медиасессии: ${error.message ?: error.javaClass.simpleName}.")
-            null
-        }
-    }
+            audioManager.dispatchMediaKeyEvent(downEvent)
 
-    private fun runMediaAction(actionName: String, action: (MediaController) -> Unit) {
-        if (!hasNotificationListenerAccess()) {
-            mediaStatusValue.text = "Сначала включи доступ к уведомлениям для AKEN Control, чтобы приложение могло управлять активным медиаплеером."
-            addDiagnostic("Команда «$actionName» не выполнена: нет доступа к медиасессиям.")
-            Toast.makeText(this, "Нужно разрешить управление медиаплеером", Toast.LENGTH_LONG).show()
-            return
-        }
-        val controller = findActiveMediaController()
-        if (controller == null) {
-            mediaStatusValue.text = "Активный медиаплеер не найден. Запусти музыку в LANE или другом плеере и повтори команду."
-            addDiagnostic("Команда «$actionName» не выполнена: активная медиасессия не найдена.")
-            return
-        }
-        try {
-            action(controller)
+            val sendUp = {
+                try {
+                    val upTime = SystemClock.uptimeMillis()
+                    val upEvent = KeyEvent(
+                        downTime,
+                        upTime,
+                        KeyEvent.ACTION_UP,
+                        keyCode,
+                        0
+                    )
+                    audioManager.dispatchMediaKeyEvent(upEvent)
+                } catch (error: Exception) {
+                    addDiagnostic("Не удалось завершить медиакнопку «$label»: ${error.message ?: error.javaClass.simpleName}.")
+                }
+            }
+
+            val releaseDelay = if (holdDurationMs > 0L) holdDurationMs else MEDIA_KEY_UP_DELAY_MS
+            mediaKeyHandler.postDelayed(Runnable { sendUp() }, releaseDelay)
+            mediaStatusValue.text = "Команда «$label» отправлена системному медиаполучателю Android. Реакция зависит от поддержки медиакнопок текущим плеером."
+            addDiagnostic("Медиакнопка отправлена: $label.")
         } catch (error: Exception) {
-            mediaStatusValue.text = "Плеер ${controller.packageName} не принял команду «$actionName»: ${error.localizedMessage ?: error.javaClass.simpleName}."
-            addDiagnostic("Ошибка команды «$actionName»: ${error.message ?: error.javaClass.simpleName}.")
+            mediaStatusValue.text = "Не удалось отправить медиакнопку: ${error.localizedMessage ?: error.javaClass.simpleName}."
+            addDiagnostic("Ошибка медиакнопки $label: ${error.message ?: error.javaClass.simpleName}.")
         }
     }
 
     private fun dispatchPlayPause() {
-        runMediaAction("Воспроизведение / пауза") { controller ->
-            val state = controller.playbackState?.state
-            val isPlaying = state == PlaybackState.STATE_PLAYING ||
-                state == PlaybackState.STATE_BUFFERING ||
-                state == PlaybackState.STATE_CONNECTING
-            if (isPlaying) {
-                controller.transportControls.pause()
-                mediaStatusValue.text = "Команда «Пауза» отправлена плееру ${controller.packageName}."
-                addDiagnostic("Пауза отправлена плееру ${controller.packageName}.")
-            } else {
-                controller.transportControls.play()
-                mediaStatusValue.text = "Команда «Воспроизведение» отправлена плееру ${controller.packageName}."
-                addDiagnostic("Воспроизведение отправлено плееру ${controller.packageName}.")
-            }
-        }
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Воспроизведение / пауза")
     }
 
     private fun dispatchNextTrack() {
-        runMediaAction("Следующий трек") { controller ->
-            controller.transportControls.skipToNext()
-            mediaStatusValue.text = "Команда «Следующий трек» отправлена плееру ${controller.packageName}."
-            addDiagnostic("Следующий трек отправлен плееру ${controller.packageName}.")
-        }
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Следующий трек")
     }
 
     private fun dispatchPreviousTrack() {
-        runMediaAction("Предыдущий трек") { controller ->
-            val controls = controller.transportControls
-            if (previousTrackMode == PREVIOUS_MODE_RESTART_FIRST) {
-                val state = controller.playbackState
-                val trackIdentity = currentTrackIdentity(controller)
-                if (restartedTrackIdentity == trackIdentity) {
-                    controls.skipToPrevious()
-                    restartedTrackIdentity = null
-                    mediaStatusValue.text = "Переключено на предыдущий трек в ${controller.packageName}."
-                    addDiagnostic("Повторное нажатие: предыдущий трек (${controller.packageName}).")
-                    return@runMediaAction
-                }
-                val canSeek = state != null &&
-                    (state.actions and PlaybackState.ACTION_SEEK_TO) != 0L
-                val position = estimatedPlaybackPosition(state)
-                if (canSeek && position > PREVIOUS_RESTART_THRESHOLD_MS) {
-                    controls.seekTo(0L)
-                    restartedTrackIdentity = trackIdentity
-                    mediaStatusValue.text = "Текущий трек перезапущен. Нажми «Предыдущий трек» ещё раз, чтобы перейти к предыдущему."
-                    addDiagnostic("Текущий трек перезапущен через медиасессию ${controller.packageName}.")
-                    return@runMediaAction
-                }
-                if (!canSeek) {
-                    mediaStatusValue.text = "Плеер не поддерживает перемотку к началу через медиасессию. Выполняем обычный переход к предыдущему треку."
-                }
-            }
-            controls.skipToPrevious()
-            restartedTrackIdentity = null
-            if (previousTrackMode == PREVIOUS_MODE_IMMEDIATE) {
-                mediaStatusValue.text = "Предыдущий трек отправлен плееру ${controller.packageName}."
-            } else if (mediaStatusValue.text.toString().startsWith("Плеер не поддерживает")) {
-                // Keep the capability explanation visible.
-            } else {
-                mediaStatusValue.text = "Предыдущий трек отправлен плееру ${controller.packageName}."
-            }
-            addDiagnostic("Предыдущий трек отправлен плееру ${controller.packageName}.")
-        }
-    }
-
-    private fun currentTrackIdentity(controller: MediaController): String {
-        val metadata = controller.metadata
-        val mediaId = metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
-        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-        return "${controller.packageName}|$mediaId|$title|$artist"
-    }
-
-    private fun estimatedPlaybackPosition(state: PlaybackState?): Long {
-        if (state == null || state.position < 0L) return -1L
-        if (state.state != PlaybackState.STATE_PLAYING) return state.position
-        val elapsed = (SystemClock.elapsedRealtime() - state.lastPositionUpdateTime).coerceAtLeast(0L)
-        return (state.position + (elapsed * state.playbackSpeed).toLong()).coerceAtLeast(0L)
+        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Предыдущий трек")
     }
 
     private fun setMusicVolumeFromPercent(percent: Int) {
@@ -1374,8 +1251,8 @@ class MainActivity : Activity() {
         private const val PREFS_NAME = "aken_control_preferences"
         private const val PREF_PREVIOUS_TRACK_MODE = "previous_track_mode"
         private const val PREVIOUS_MODE_IMMEDIATE = "immediate"
-        private const val PREVIOUS_MODE_RESTART_FIRST = "restart_first"
-        private const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
+        private const val PREVIOUS_MODE_RESTART_THEN_PREVIOUS = "restart_then_previous_unavailable"
+        private const val MEDIA_KEY_UP_DELAY_MS = 70L
         private const val REPOSITORY_URL = "https://github.com/gitsirop/aken-control"
         private const val GITHUB_PROFILE_URL = "https://github.com/gitsirop"
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
